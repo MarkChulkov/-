@@ -1,0 +1,543 @@
+"""
+GitHub User Finder - Поиск пользователей GitHub
+Автор: [Ваше Имя Фамилия]
+GitHub API: https://api.github.com/search/users
+"""
+
+import tkinter as tk
+from tkinter import ttk, messagebox
+import json
+import os
+import requests
+from threading import Thread
+from PIL import Image, ImageTk
+from io import BytesIO
+
+# ============================================
+# КОНФИГУРАЦИЯ
+# ============================================
+
+FAVORITES_FILE = "favorites.json"
+GITHUB_API_SEARCH = "https://api.github.com/search/users"
+GITHUB_API_USER = "https://api.github.com/users"
+
+# ============================================
+# РАБОТА С JSON (ИЗБРАННОЕ)
+# ============================================
+
+def load_favorites():
+    """Загружает избранных пользователей из JSON"""
+    if not os.path.exists(FAVORITES_FILE):
+        return []
+    try:
+        with open(FAVORITES_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except:
+        return []
+
+def save_favorites(favorites):
+    """Сохраняет избранных пользователей в JSON"""
+    with open(FAVORITES_FILE, "w", encoding="utf-8") as f:
+        json.dump(favorites, f, ensure_ascii=False, indent=4)
+
+def add_to_favorites(user):
+    """Добавляет пользователя в избранное"""
+    favorites = load_favorites()
+    # Проверяем, нет ли уже такого пользователя
+    if not any(fav["login"] == user["login"] for fav in favorites):
+        favorites.append(user)
+        save_favorites(favorites)
+        return True
+    return False
+
+def remove_from_favorites(login):
+    """Удаляет пользователя из избранного"""
+    favorites = load_favorites()
+    favorites = [f for f in favorites if f["login"] != login]
+    save_favorites(favorites)
+    return True
+
+# ============================================
+# ФУНКЦИИ ДЛЯ РАБОТЫ С GITHUB API
+# ============================================
+
+def search_users(query):
+    """
+    Поиск пользователей на GitHub
+    Возвращает список пользователей или None при ошибке
+    """
+    if not query.strip():
+        return []
+    
+    try:
+        response = requests.get(
+            GITHUB_API_SEARCH,
+            params={"q": query, "per_page": 30},
+            timeout=10
+        )
+        response.raise_for_status()
+        data = response.json()
+        return data.get("items", [])
+    except requests.exceptions.RequestException as e:
+        print(f"Ошибка API: {e}")
+        return None
+
+def get_user_details(username):
+    """Получает подробную информацию о пользователе"""
+    try:
+        response = requests.get(f"{GITHUB_API_USER}/{username}", timeout=10)
+        response.raise_for_status()
+        return response.json()
+    except:
+        return None
+
+# ============================================
+# ГЛАВНОЕ ОКНО ПРИЛОЖЕНИЯ
+# ============================================
+
+class GitHubUserFinder:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("GitHub User Finder")
+        self.root.geometry("1100x700")
+        self.root.configure(bg="#f0f6fc")
+
+        # Переменные
+        self.search_var = tk.StringVar()
+        self.current_results = []  # Результаты поиска
+        self.favorites = load_favorites()
+        
+        # Создание интерфейса
+        self.create_widgets()
+        self.update_favorites_tab()
+
+    def create_widgets(self):
+        """Создаёт все элементы интерфейса"""
+        
+        # Заголовок
+        title = tk.Label(
+            self.root,
+            text="🐙 GitHub User Finder",
+            font=("Arial", 20, "bold"),
+            bg="#f0f6fc",
+            fg="#24292e"
+        )
+        title.pack(pady=10)
+        
+        # Создание вкладок
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # Вкладка поиска
+        self.search_frame = ttk.Frame(self.notebook)
+        self.notebook.add(self.search_frame, text="🔍 Поиск пользователей")
+        
+        # Вкладка избранного
+        self.favorites_frame = ttk.Frame(self.notebook)
+        self.notebook.add(self.favorites_frame, text="⭐ Избранное")
+        
+        # ========================================
+        # ПОИСКОВАЯ ВКЛАДКА
+        # ========================================
+        
+        # Верхняя панель поиска
+        search_panel = ttk.Frame(self.search_frame)
+        search_panel.pack(fill=tk.X, padx=10, pady=10)
+        
+        ttk.Label(search_panel, text="Введите имя пользователя:", font=("Arial", 11)).pack(side=tk.LEFT, padx=5)
+        
+        self.search_entry = ttk.Entry(search_panel, textvariable=self.search_var, width=30, font=("Arial", 11))
+        self.search_entry.pack(side=tk.LEFT, padx=5)
+        
+        self.search_btn = ttk.Button(
+            search_panel,
+            text="🔍 Найти",
+            command=self.start_search,
+            width=12
+        )
+        self.search_btn.pack(side=tk.LEFT, padx=5)
+        
+        self.search_entry.bind("<Return>", lambda event: self.start_search())
+        
+        # Статусная строка поиска
+        self.status_label = ttk.Label(self.search_frame, text="", font=("Arial", 9))
+        self.status_label.pack(fill=tk.X, padx=10)
+        
+        # Таблица результатов поиска
+        result_frame = ttk.LabelFrame(self.search_frame, text="Результаты поиска", padding=10)
+        result_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # Создание таблицы
+        columns = ("avatar", "login", "type", "score", "actions")
+        self.result_tree = ttk.Treeview(result_frame, columns=columns, show="headings", height=15)
+        
+        # Настройка колонок
+        self.result_tree.heading("avatar", text="Аватар")
+        self.result_tree.heading("login", text="Имя пользователя")
+        self.result_tree.heading("type", text="Тип")
+        self.result_tree.heading("score", text="Рейтинг")
+        self.result_tree.heading("actions", text="Действия")
+        
+        self.result_tree.column("avatar", width=80, anchor="center")
+        self.result_tree.column("login", width=200)
+        self.result_tree.column("type", width=100, anchor="center")
+        self.result_tree.column("score", width=100, anchor="center")
+        self.result_tree.column("actions", width=150, anchor="center")
+        
+        # Скроллбар
+        scrollbar = ttk.Scrollbar(result_frame, orient=tk.VERTICAL, command=self.result_tree.yview)
+        self.result_tree.configure(yscrollcommand=scrollbar.set)
+        
+        self.result_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        # ========================================
+        # ВКЛАДКА ИЗБРАННОГО
+        # ========================================
+        
+        fav_frame = ttk.LabelFrame(self.favorites_frame, text="Избранные пользователи", padding=10)
+        fav_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        
+        # Таблица избранного
+        fav_columns = ("avatar", "login", "type", "followers", "public_repos", "actions")
+        self.fav_tree = ttk.Treeview(fav_frame, columns=fav_columns, show="headings", height=15)
+        
+        self.fav_tree.heading("avatar", text="Аватар")
+        self.fav_tree.heading("login", text="Имя пользователя")
+        self.fav_tree.heading("type", text="Тип")
+        self.fav_tree.heading("followers", text="Подписчики")
+        self.fav_tree.heading("public_repos", text="Репозитории")
+        self.fav_tree.heading("actions", text="Действия")
+        
+        self.fav_tree.column("avatar", width=80, anchor="center")
+        self.fav_tree.column("login", width=200)
+        self.fav_tree.column("type", width=80, anchor="center")
+        self.fav_tree.column("followers", width=100, anchor="center")
+        self.fav_tree.column("public_repos", width=100, anchor="center")
+        self.fav_tree.column("actions", width=120, anchor="center")
+        
+        fav_scrollbar = ttk.Scrollbar(fav_frame, orient=tk.VERTICAL, command=self.fav_tree.yview)
+        self.fav_tree.configure(yscrollcommand=fav_scrollbar.set)
+        
+        self.fav_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        fav_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        # Кнопка очистки избранного
+        clear_btn = ttk.Button(
+            self.favorites_frame,
+            text="🗑️ Очистить всё избранное",
+            command=self.clear_all_favorites
+        )
+        clear_btn.pack(pady=10)
+        
+        # Двойной клик для открытия профиля
+        self.result_tree.bind("<Double-1>", self.on_result_double_click)
+        self.fav_tree.bind("<Double-1>", self.on_fav_double_click)
+        
+        # Загрузка аватаров (кеш)
+        self.avatar_cache = {}
+
+    def start_search(self):
+        """Запускает поиск в отдельном потоке"""
+        query = self.search_var.get().strip()
+        
+        if not query:
+            messagebox.showwarning("Внимание", "Поле поиска не может быть пустым!")
+            return
+        
+        # Очистка и блокировка кнопки
+        for item in self.result_tree.get_children():
+            self.result_tree.delete(item)
+        
+        self.search_btn.config(state=tk.DISABLED, text="⏳ Поиск...")
+        self.status_label.config(text="🔍 Выполняется поиск...")
+        
+        # Запуск в потоке
+        thread = Thread(target=self.perform_search, args=(query,))
+        thread.daemon = True
+        thread.start()
+
+    def perform_search(self, query):
+        """Выполняет поиск через API"""
+        results = search_users(query)
+        
+        if results is None:
+            self.root.after(0, lambda: self.status_label.config(text="❌ Ошибка соединения с GitHub API"))
+            self.root.after(0, lambda: self.search_btn.config(state=tk.NORMAL, text="🔍 Найти"))
+            return
+        
+        if not results:
+            self.root.after(0, lambda: self.status_label.config(text="😕 Пользователи не найдены"))
+            self.root.after(0, lambda: self.search_btn.config(state=tk.NORMAL, text="🔍 Найти"))
+            return
+        
+        self.current_results = results
+        self.root.after(0, lambda: self.status_label.config(text=f"✅ Найдено пользователей: {len(results)}"))
+        
+        # Загрузка аватаров и отображение
+        for user in results:
+            self.load_and_display_user(user)
+        
+        self.root.after(0, lambda: self.search_btn.config(state=tk.NORMAL, text="🔍 Найти"))
+
+    def load_and_display_user(self, user):
+        """Загружает аватар пользователя и отображает в таблице"""
+        login = user["login"]
+        user_type = user["type"]
+        score = round(user["score"], 2)
+        
+        # Проверяем, в избранном ли этот пользователь
+        is_favorite = any(f["login"] == login for f in self.favorites)
+        
+        # Вставляем строку в таблицу
+        item_id = self.result_tree.insert("", tk.END, values=(
+            "⏳ Загрузка...",
+            login,
+            user_type,
+            score,
+            "⭐ В избранное" if not is_favorite else "★ В избранном"
+        ))
+        
+        # Загружаем аватар
+        self.load_avatar(user["avatar_url"], item_id, login, user_type, score, is_favorite)
+
+    def load_avatar(self, url, item_id, login, user_type, score, is_favorite):
+        """Загружает изображение аватара"""
+        try:
+            response = requests.get(url, timeout=10)
+            img = Image.open(BytesIO(response.content))
+            img = img.resize((50, 50), Image.Resampling.LANCZOS)
+            photo = ImageTk.PhotoImage(img)
+            
+            # Сохраняем в кеш
+            self.avatar_cache[login] = photo
+            
+            # Обновляем строку
+            fav_text = "⭐ В избранное" if not is_favorite else "★ В избранном"
+            self.result_tree.item(item_id, values=(
+                "",  # Аватар будет отображаться через image
+                login,
+                user_type,
+                score,
+                fav_text
+            ))
+            self.result_tree.set(item_id, "avatar", "")
+            
+            # Вставляем изображение
+            self.result_tree.item(item_id, image=photo)
+            
+            # Сохраняем данные в теге
+            self.result_tree.set(item_id, "login", login)
+            
+        except Exception as e:
+            self.result_tree.item(item_id, values=(
+                "❌",
+                login,
+                user_type,
+                score,
+                fav_text
+            ))
+
+    def on_result_double_click(self, event):
+        """Обработка двойного клика по результату поиска"""
+        selected = self.result_tree.selection()
+        if not selected:
+            return
+        login = self.result_tree.item(selected[0])["values"][1]
+        if login and login != "⏳ Загрузка...":
+            self.open_user_profile(login)
+
+    def on_fav_double_click(self, event):
+        """Обработка двойного клика по избранному"""
+        selected = self.fav_tree.selection()
+        if not selected:
+            return
+        login = self.fav_tree.item(selected[0])["values"][1]
+        if login:
+            self.open_user_profile(login)
+
+    def open_user_profile(self, login):
+        """Открывает профиль пользователя в браузере"""
+        import webbrowser
+        webbrowser.open(f"https://github.com/{login}")
+
+    def add_to_favorites_from_search(self, login):
+        """Добавляет пользователя в избранное из результатов поиска"""
+        # Находим пользователя в результатах поиска
+        user_data = None
+        for user in self.current_results:
+            if user["login"] == login:
+                user_data = user
+                break
+        
+        if user_data:
+            # Получаем дополнительные данные
+            details = get_user_details(login)
+            favorite_user = {
+                "login": user_data["login"],
+                "avatar_url": user_data["avatar_url"],
+                "type": user_data["type"],
+                "followers": details.get("followers", 0) if details else 0,
+                "public_repos": details.get("public_repos", 0) if details else 0,
+                "html_url": user_data["html_url"]
+            }
+            
+            if add_to_favorites(favorite_user):
+                self.favorites = load_favorites()
+                self.update_favorites_tab()
+                self.update_search_favorite_status(login, True)
+                messagebox.showinfo("Успех", f"Пользователь {login} добавлен в избранное!")
+            else:
+                messagebox.showinfo("Информация", f"Пользователь {login} уже в избранном")
+
+    def remove_from_favorites(self, login):
+        """Удаляет пользователя из избранного"""
+        if remove_from_favorites(login):
+            self.favorites = load_favorites()
+            self.update_favorites_tab()
+            self.update_search_favorite_status(login, False)
+            messagebox.showinfo("Успех", f"Пользователь {login} удалён из избранного")
+
+    def update_search_favorite_status(self, login, is_favorite):
+        """Обновляет статус избранного в таблице поиска"""
+        for item in self.result_tree.get_children():
+            values = self.result_tree.item(item)["values"]
+            if len(values) > 1 and values[1] == login:
+                fav_text = "⭐ В избранное" if not is_favorite else "★ В избранном"
+                self.result_tree.item(item, values=(
+                    values[0], values[1], values[2], values[3], fav_text
+                ))
+                break
+
+    def update_favorites_tab(self):
+        """Обновляет вкладку избранного"""
+        # Очищаем таблицу
+        for item in self.fav_tree.get_children():
+            self.fav_tree.delete(item)
+        
+        # Загружаем избранных пользователей
+        for fav in self.favorites:
+            login = fav["login"]
+            user_type = fav.get("type", "User")
+            followers = fav.get("followers", 0)
+            repos = fav.get("public_repos", 0)
+            
+            item_id = self.fav_tree.insert("", tk.END, values=(
+                "⏳",
+                login,
+                user_type,
+                followers,
+                repos,
+                "🗑️ Удалить"
+            ))
+            
+            # Загружаем аватар для избранного
+            if "avatar_url" in fav:
+                self.load_fav_avatar(fav["avatar_url"], item_id, login, user_type, followers, repos)
+
+    def load_fav_avatar(self, url, item_id, login, user_type, followers, repos):
+        """Загружает аватар для избранного пользователя"""
+        try:
+            if login in self.avatar_cache:
+                photo = self.avatar_cache[login]
+            else:
+                response = requests.get(url, timeout=10)
+                img = Image.open(BytesIO(response.content))
+                img = img.resize((50, 50), Image.Resampling.LANCZOS)
+                photo = ImageTk.PhotoImage(img)
+                self.avatar_cache[login] = photo
+            
+            self.fav_tree.item(item_id, values=(
+                "",
+                login,
+                user_type,
+                followers,
+                repos,
+                "🗑️ Удалить"
+            ))
+            self.fav_tree.item(item_id, image=photo)
+            
+        except Exception:
+            self.fav_tree.item(item_id, values=(
+                "❌",
+                login,
+                user_type,
+                followers,
+                repos,
+                "🗑️ Удалить"
+            ))
+
+    def clear_all_favorites(self):
+        """Очищает всё избранное"""
+        if messagebox.askyesno("Подтверждение", "Вы уверены, что хотите удалить всех пользователей из избранного?"):
+            save_favorites([])
+            self.favorites = []
+            self.update_favorites_tab()
+            # Обновляем статус в результатах поиска
+            for user in self.current_results:
+                self.update_search_favorite_status(user["login"], False)
+            messagebox.showinfo("Успех", "Избранное очищено")
+
+    def handle_favorite_action(self, event):
+        """Обработка клика по кнопке в избранном"""
+        region = self.fav_tree.identify_region(event.x, event.y)
+        if region != "cell":
+            return
+        
+        column = self.fav_tree.identify_column(event.x)
+        if column != "#6":  # Колонка действий
+            return
+        
+        item = self.fav_tree.identify_row(event.y)
+        if not item:
+            return
+        
+        login = self.fav_tree.item(item)["values"][1]
+        self.remove_from_favorites(login)
+
+    def handle_search_action(self, event):
+        """Обработка клика по кнопке в результатах поиска"""
+        region = self.result_tree.identify_region(event.x, event.y)
+        if region != "cell":
+            return
+        
+        column = self.result_tree.identify_column(event.x)
+        if column != "#5":  # Колонка действий
+            return
+        
+        item = self.result_tree.identify_row(event.y)
+        if not item:
+            return
+        
+        values = self.result_tree.item(item)["values"]
+        if len(values) < 2:
+            return
+        
+        login = values[1]
+        fav_text = values[4] if len(values) > 4 else ""
+        
+        if "В избранное" in fav_text and "В избранном" not in fav_text:
+            self.add_to_favorites_from_search(login)
+        elif "Удалить" in fav_text or "В избранном" in fav_text:
+            self.remove_from_favorites(login)
+
+
+# ============================================
+# ЗАПУСК ПРОГРАММЫ
+# ============================================
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    
+    # Установка стилей
+    style = ttk.Style()
+    style.theme_use("clam")
+    
+    app = GitHubUserFinder(root)
+    
+    # Привязка обработчиков кликов
+    app.result_tree.bind("<ButtonRelease-1>", app.handle_search_action)
+    app.fav_tree.bind("<ButtonRelease-1>", app.handle_favorite_action)
+    
+    root.mainloop()
+    
